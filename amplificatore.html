@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amplificatore voce</title>
+<style>
+:root{--bg:#0f1720;--card:#18232f;--ink:#eef3f7;--mut:#9fb0bf;--acc:#ffb400;--ok:#2ecc71;--bad:#ff5a4f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:16px;max-width:720px;margin-inline:auto}
+h1{font-size:28px;margin:4px 0 12px}
+.card{background:var(--card);border-radius:16px;padding:16px;margin-bottom:14px}
+button{font:inherit;border:0;border-radius:14px;padding:14px 18px;min-height:56px;cursor:pointer}
+#go{width:100%;font-size:24px;font-weight:700;background:var(--ok);color:#06210f}
+#go.on{background:var(--bad);color:#fff}
+.presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.presets button{background:#26384a;color:var(--ink)}
+.presets button.sel{outline:3px solid var(--acc)}
+label{display:block;margin:12px 0 4px;color:var(--mut);font-size:16px}
+label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:36px;accent-color:var(--acc)}
+select{width:100%;font:inherit;padding:10px;border-radius:10px;background:#26384a;color:var(--ink);border:0}
+.eq{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;text-align:center}
+.eq input{writing-mode:vertical-lr;direction:rtl;width:36px;height:150px;margin:auto;display:block}
+.eq span{font-size:14px;color:var(--mut);display:block}
+.eq b{font-size:14px;display:block}
+.meter{height:18px;background:#0a1016;border-radius:9px;overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--ok),var(--acc) 70%,var(--bad))}
+.row{display:flex;gap:10px;align-items:center;margin-top:10px}
+.row input{width:26px;height:26px}
+.note{font-size:15px;color:var(--mut)}
+#status{margin-top:10px;font-size:16px;color:var(--mut)}
+</style>
+</head>
+<body>
+<h1>Amplificatore voce</h1>
+
+<div class="card">
+  <button id="go">▶ Avvia</button>
+  <div id="status">Collega prima le cuffie Bluetooth, poi premi Avvia.</div>
+  <label>Livello in uscita</label>
+  <div class="meter"><i id="lvl"></i></div>
+</div>
+
+<div class="card">
+  <label>Volume <b id="vgain">+6 dB</b></label>
+  <input id="gain" type="range" min="-12" max="24" step="1" value="6">
+  <div class="presets" id="presets"></div>
+</div>
+
+<div class="card">
+  <label>Taglia bassi (rimbombo, ronzio) <b id="vhp">200 Hz</b></label>
+  <input id="hp" type="range" min="40" max="600" step="10" value="200">
+  <label>Taglia acuti (fruscio, sibili) <b id="vlp">7000 Hz</b></label>
+  <input id="lp" type="range" min="2000" max="12000" step="250" value="7000">
+  <label>Equalizzatore (dB)</label>
+  <div class="eq" id="eq"></div>
+</div>
+
+<div class="card">
+  <label>Compressore (alza i suoni deboli, abbassa i forti) <b id="vcmp">medio</b></label>
+  <input id="cmp" type="range" min="0" max="3" step="1" value="2">
+  <div class="row"><input type="checkbox" id="ns"><span>Riduzione rumore del telefono (aumenta un po' il ritardo)</span></div>
+  <label>Microfono</label>
+  <select id="mic"><option value="">Predefinito</option></select>
+  <p class="note">Limitatore di sicurezza sempre attivo sull'uscita. Parti con volume basso e alzalo poco a poco. Se senti un fischio (effetto Larsen), allontana il telefono dalle cuffie o abbassa il volume.</p>
+</div>
+
+<script>
+{
+const BANDS=[250,500,1000,2000,4000];
+const PRESETS={
+  "Voce":           {hp:200,lp:7000,eq:[0,1,3,4,3],gain:6,cmp:2},
+  "Acuti deboli":   {hp:200,lp:9000,eq:[-2,0,3,7,9],gain:6,cmp:2},
+  "Televisione":    {hp:150,lp:8000,eq:[0,2,4,4,2],gain:3,cmp:3},
+  "Neutro":         {hp:60, lp:12000,eq:[0,0,0,0,0],gain:0,cmp:1}
+};
+const CMP=[{t:0,r:1,n:"spento"},{t:-30,r:2,n:"leggero"},{t:-40,r:4,n:"medio"},{t:-50,r:8,n:"forte"}];
+const $=id=>document.getElementById(id);
+let ctx,stream,src,nodes={},raf;
+
+const eqEl=$("eq");
+eqEl.innerHTML=BANDS.map((f,i)=>`<div><b id="ve${i}">0</b><input id="e${i}" type="range" min="-12" max="12" step="1" value="0"><span>${f>=1000?f/1000+"k":f}</span></div>`).join("");
+$("presets").innerHTML=Object.keys(PRESETS).map(k=>`<button data-p="${k}">${k}</button>`).join("");
+
+function load(){try{return JSON.parse(localStorage.getItem("amp")||"null")}catch(e){return null}}
+function save(){try{localStorage.setItem("amp",JSON.stringify(read()))}catch(e){}}
+function read(){return{hp:+$("hp").value,lp:+$("lp").value,eq:BANDS.map((_,i)=>+$("e"+i).value),gain:+$("gain").value,cmp:+$("cmp").value}}
+function apply(p){
+  $("hp").value=p.hp;$("lp").value=p.lp;$("gain").value=p.gain;$("cmp").value=p.cmp;
+  p.eq.forEach((v,i)=>$("e"+i).value=v);update();
+}
+function update(){
+  const p=read();
+  $("vhp").textContent=p.hp+" Hz";$("vlp").textContent=p.lp+" Hz";
+  $("vgain").textContent=(p.gain>0?"+":"")+p.gain+" dB";$("vcmp").textContent=CMP[p.cmp].n;
+  p.eq.forEach((v,i)=>$("ve"+i).textContent=(v>0?"+":"")+v);
+  if(ctx){
+    const t=ctx.currentTime;
+    nodes.hp.frequency.setTargetAtTime(p.hp,t,.02);
+    nodes.lp.frequency.setTargetAtTime(p.lp,t,.02);
+    nodes.eq.forEach((n,i)=>n.gain.setTargetAtTime(p.eq[i],t,.02));
+    nodes.gain.gain.setTargetAtTime(Math.pow(10,p.gain/20),t,.02);
+    nodes.cmp.threshold.value=CMP[p.cmp].t;nodes.cmp.ratio.value=CMP[p.cmp].r;
+  }
+  save();
+}
+
+async function listMics(){
+  try{
+    const d=await navigator.mediaDevices.enumerateDevices();
+    const sel=$("mic"),cur=sel.value;
+    sel.innerHTML='<option value="">Predefinito</option>'+d.filter(x=>x.kind==="audioinput")
+      .map((x,i)=>`<option value="${x.deviceId.replace(/"/g,"")}">${(x.label||"Microfono "+(i+1)).replace(/</g,"&lt;")}</option>`).join("");
+    sel.value=cur;
+  }catch(e){}
+}
+
+async function start(){
+  if(!navigator.mediaDevices?.getUserMedia){$("status").textContent="Questo browser non permette l'accesso al microfono (serve https o un file aperto in Chrome).";return}
+  ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:"interactive"});
+  const c={echoCancellation:false,autoGainControl:false,noiseSuppression:$("ns").checked};
+  if($("mic").value)c.deviceId={exact:$("mic").value};
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:c})}
+  catch(e){$("status").textContent="Microfono non disponibile: "+e.message;ctx.close();ctx=null;return}
+  src=ctx.createMediaStreamSource(stream);
+  nodes.hp=new BiquadFilterNode(ctx,{type:"highpass",Q:0.7});
+  nodes.eq=BANDS.map(f=>new BiquadFilterNode(ctx,{type:"peaking",frequency:f,Q:1.1}));
+  nodes.lp=new BiquadFilterNode(ctx,{type:"lowpass",Q:0.7});
+  nodes.cmp=new DynamicsCompressorNode(ctx,{knee:10,attack:.005,release:.15});
+  nodes.gain=new GainNode(ctx);
+  nodes.lim=new DynamicsCompressorNode(ctx,{threshold:-6,knee:0,ratio:20,attack:.001,release:.1});
+  nodes.an=new AnalyserNode(ctx,{fftSize:512});
+  let n=src;[nodes.hp,...nodes.eq,nodes.lp,nodes.cmp,nodes.gain,nodes.lim].forEach(x=>{n.connect(x);n=x});
+  n.connect(ctx.destination);n.connect(nodes.an);
+  update();listMics();
+  const buf=new Float32Array(nodes.an.fftSize);
+  const tick=()=>{nodes.an.getFloatTimeDomainData(buf);let m=0;for(const v of buf)m=Math.max(m,Math.abs(v));$("lvl").style.width=Math.min(100,m*100)+"%";raf=requestAnimationFrame(tick)};tick();
+  const lat=((ctx.baseLatency||0)+(ctx.outputLatency||0))*1000;
+  $("status").textContent="In ascolto."+(lat?` Ritardo del telefono ≈ ${Math.round(lat)} ms (il Bluetooth ne aggiunge altri).`:"");
+  $("go").textContent="■ Ferma";$("go").classList.add("on");
+}
+function stop(){
+  cancelAnimationFrame(raf);stream?.getTracks().forEach(t=>t.stop());ctx?.close();ctx=null;
+  $("lvl").style.width="0";$("go").textContent="▶ Avvia";$("go").classList.remove("on");$("status").textContent="Fermo.";
+}
+
+$("go").addEventListener("click",()=>ctx?stop():start());
+document.querySelectorAll("input[type=range]").forEach(r=>r.addEventListener("input",update));
+$("presets").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+  document.querySelectorAll(".presets button").forEach(x=>x.classList.toggle("sel",x===b));apply(PRESETS[b.dataset.p])});
+$("ns").addEventListener("change",()=>{if(ctx){stop();start()}});
+$("mic").addEventListener("change",()=>{if(ctx){stop();start()}});
+apply(load()||PRESETS["Voce"]);
+}
+</script>
+</body>
+</html>
